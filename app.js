@@ -45,14 +45,16 @@ function status(text) { $('status').textContent=text; render(); }
 function setBusy(value) { busy=value; $('gpu').disabled=value || !navigator.gpu; $('load').disabled=value; $('model').disabled=value; $('dictation').disabled=value; $('fill').disabled=value || !loadedModel; }
 function tick(field,start) { clearInterval(timer); let ticks=0; timer=setInterval(()=>{metrics[field]=+((performance.now()-start)/1000).toFixed(2); if(initializationStart!==null) { metrics.inicializacionSegundos=+((performance.now()-initializationStart)/1000).toFixed(1); if(!metrics.error) $('status').textContent=`Inicializando WASM y modelo… ${metrics.inicializacionSegundos} s`; } render(); if(++ticks%4===0) save();},500); }
 function stopTick(field,start) { clearInterval(timer); metrics[field]=+((performance.now()-start)/1000).toFixed(3); }
-async function download(url,progress,checkGGUF=true) {
+async function download(url,progress,checkGGUF=true,expectedSize) {
   const response=await fetch(url,{cache:'no-store'});
   if(!response.ok) throw Error(`${url}: HTTP ${response.status}`);
-  const total=Number(response.headers.get('Content-Length'));
-  if(!total || !response.body) throw Error('El servidor no indica el tamaño del modelo');
+  const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();
+  const size=expectedSize ?? (!encoding || encoding==='identity' ? Number(response.headers.get('Content-Length')) : null);
+  const total=Number.isSafeInteger(size) && size>0 ? size : null;
+  if(!response.body) throw Error('El servidor no entrega el cuerpo del modelo');
   const reader=response.body.getReader(), chunks=[];
   const blockSize=4*1024*1024;
-  let block=new Uint8Array(Math.min(blockSize,total)), used=0;
+  let block=new Uint8Array(total ? Math.min(blockSize,total) : blockSize), used=0;
   let bytes=0;
   let lastProgress=0;
   try { while(true) {
@@ -68,7 +70,8 @@ async function download(url,progress,checkGGUF=true) {
     if(now-lastProgress>=100 || bytes===total) { lastProgress=now; progress(bytes,total); }
   } }
   finally { reader.releaseLock(); }
-  if(bytes!==total) throw Error(`Descarga incompleta: ${bytes}/${total}`);
+  if(total!==null && bytes!==total) throw Error(`Descarga incompleta: ${bytes}/${total}`);
+  progress(bytes,total);
   if(used) chunks.push(block.subarray(0,used));
   const blob=new MemoryBlob(chunks);
   if(checkGGUF && await blob.slice(0,4).text()!=='GGUF') throw Error('El archivo recibido no es GGUF');
@@ -97,9 +100,10 @@ $('load').addEventListener('click',async()=>{
       const blocks=[];
       for (const [segment,file] of files.entries()) {
         const blob=await download(`./models/${file}`,(bytes,total)=>{
-          $('progress').value=((i-1)+(segment+bytes/total)/files.length)/def.parts*100;
-          status(`Trozo ${i}/${def.parts}, descarga ${segment+1}/${files.length}: ${(bytes/1048576).toFixed(1)} de ${(total/1048576).toFixed(1)} MiB · ${metrics.cargaSegundos ?? 0} s`);
-        },false);
+          if(total) $('progress').value=((i-1)+(segment+bytes/total)/files.length)/def.parts*100;
+          else $('progress').removeAttribute('value');
+          status(`Trozo ${i}/${def.parts}, descarga ${segment+1}/${files.length}: ${(bytes/1048576).toFixed(1)}${total ? ` de ${(total/1048576).toFixed(1)}` : ''} MiB · ${metrics.cargaSegundos ?? 0} s`);
+        },false,def.sizes?.[i-1]?.[segment]);
         blocks.push(...blob.parts);
       }
       const shard=new MemoryBlob(blocks);
