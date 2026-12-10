@@ -4,6 +4,7 @@ import { schema, SYSTEM, sample } from './fixture.js';
 import { schemaToGBNF, validate } from './schema-tools.js';
 import { MemoryBlob } from './memory-blob.js';
 import { openModelStore } from './model-store.js';
+import { selectModelBlobs, CACHE_NAME } from './model-reader.js';
 
 const $ = id => document.getElementById(id);
 import { prepareIsolation } from './isolation.js';
@@ -29,7 +30,7 @@ const metrics = {
   contextoTokens:1024, batch:128, ubatch:64, gpu:0, jsonValido:null,
   gpuDisponible:!!navigator.gpu, gpuSolicitada:false, gpuUsada:null, gpuEvidencia:[], gpuCapas:null, gpuBackendConfirmado:false,
   inicializacionSegundos:null, registrosMotor:[], erroresGlobales:[],
-  opfsAPI:null, shardsDesdeOPFS:0, persistencia:null, almacenamiento:null, almacenamientoError:null,
+  opfsLectura:[], estrategiaCarga:null, avisoCarga:null, opfsAPI:null, shardsDesdeOPFS:0, persistencia:null, almacenamiento:null, almacenamientoError:null,
 };
 let result={dictado:'',normalizado:'',respuestaCruda:'',json:null,errores:[]};
 let previous=null;
@@ -128,32 +129,34 @@ $('load').addEventListener('click',async()=>{
       try { metrics.persistencia=navigator.storage.persist ? await navigator.storage.persist() : 'No disponible'; }
       catch(e) { metrics.persistencia=String(e.message||e); }
     }
-    for(let i=1;i<=def.parts;i++) {
-      const files=def.transport?.[i-1] || [`${def.prefix}-${String(i).padStart(5,'0')}-of-${String(def.parts).padStart(5,'0')}.gguf`];
-      if(store) {
-        const stored=await store.shard({
-          name:`${def.prefix}-${String(i).padStart(5,'0')}-of-${String(def.parts).padStart(5,'0')}.gguf`,
-          urls:files.map(file=>new URL(`./models/${file}`,location.href).href),sizes:def.sizes?.[i-1],
-        },({segment,bytes,total})=>{
-          $('progress').value=((i-1)+(segment+bytes/total)/files.length)/def.parts*100;
-          status(`Guardando shard ${i}/${def.parts} en OPFS: descarga ${segment+1}/${files.length}, ${(bytes/1048576).toFixed(1)} MiB`);
-        });
-        blobs.push(stored.file); if(stored.cached) metrics.shardsDesdeOPFS++;
-        continue;
-      }
-      const blocks=[];
-      for (const [segment,file] of files.entries()) {
-        const blob=await download(`./models/${file}`,(bytes,total)=>{
-          if(total) $('progress').value=((i-1)+(segment+bytes/total)/files.length)/def.parts*100;
-          else $('progress').removeAttribute('value');
-          status(`Trozo ${i}/${def.parts}, descarga ${segment+1}/${files.length}: ${(bytes/1048576).toFixed(1)}${total ? ` de ${(total/1048576).toFixed(1)}` : ''} MiB · ${metrics.cargaSegundos ?? 0} s`);
-        },false,def.sizes?.[i-1]?.[segment]);
-        blocks.push(...blob.parts);
-      }
-      const shard=new MemoryBlob(blocks);
-      if(await shard.slice(0,4).text()!=='GGUF') throw Error('El archivo recibido no es GGUF');
-      blobs.push(shard);
-    }
+    const shards=Array.from({length:def.parts},(_,index)=>{
+      const name=def.prefix+'-'+String(index+1).padStart(5,'0')+'-of-'+String(def.parts).padStart(5,'0')+'.gguf';
+      const files=def.transport?.[index] || [name];
+      return {name,index,url:new URL('./models/'+name,location.href).href,
+        urls:files.map(file=>new URL('./models/'+file,location.href).href),sizes:def.sizes[index]};
+    });
+    blobs=await selectModelBlobs({shards,store,metrics,
+      notify:(message,shard,progress)=>{
+        if(message) { status(message); save(); return; }
+        const {segment,bytes,total}=progress;
+        $('progress').value=(shard.index+(segment+bytes/total)/shard.urls.length)/def.parts*100;
+        status('Guardando shard '+(shard.index+1)+'/'+def.parts+' en OPFS: '+(bytes/1048576).toFixed(1)+' MiB');
+      },
+      ram:async shard=>{
+        const blocks=[];
+        for(const [segment,url] of shard.urls.entries()) {
+          const blob=await download(url,(bytes,total)=>{
+            if(total) $('progress').value=(shard.index+(segment+bytes/total)/shard.urls.length)/def.parts*100;
+            status('Carga en RAM: Safari puede cerrar la pestaña. Shard '+(shard.index+1)+'/'+def.parts+': '+(bytes/1048576).toFixed(1)+' MiB');
+          },false,shard.sizes[segment]);
+          blocks.push(...blob.parts);
+        }
+        const blob=new MemoryBlob(blocks);
+        if(await blob.slice(0,4).text()!=='GGUF') throw Error('El archivo recibido no es GGUF');
+        return blob;
+      },
+    });
+    metrics.cacheModelo=metrics.estrategiaCarga==='opfs-principal'?'OPFS File[]':metrics.estrategiaCarga==='cache-storage'?'Cache Storage Blob[]':'MemoryBlob[] (RAM)';
     await storageEstimate();
     metrics.estado='Cargando WASM/modelo'; initializationStart=performance.now(); save();
     $('progress').removeAttribute('value'); status('Descarga terminada. Inicializando WASM y modelo…');
