@@ -1,0 +1,29 @@
+{
+  "qwen08": {
+    "name": "Qwen3.5-0.8B",
+    "prefix": "qwen35-08b-q4km",
+    "parts": 6,
+    "transport": [
+      [
+        "qwen35-08b-q4km-00001-of-00006.gguf"
+      ],
+      [
+        "qwen35-08b-q4km-00002-of-00006.gguf.part1",
+        "qwen35-08b-q4km-00002-of-00006.gguf.part2",
+        "qwen35-08b-q4km-00002-of-00006.gguf.part3"
+      ],
+      [
+        "qwen35-08b-q4km-00003-of-00006.gguf"
+      ],
+      [
+        "qwen35-08b-q4km-00004-of-00006.gguf"
+      ],
+      [
+        "qwen35-08b-q4km-00005-of-00006.gguf"
+      ],
+      [
+        "qwen35-08b-q4km-00006-of-00006.gguf"
+      ]
+    ]
+  }
+}

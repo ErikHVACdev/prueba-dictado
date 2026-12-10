@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Prueba local de extracción de campos con modelos de lenguaje en el móvil.">
+  <title>Dictado móvil · Prueba de humo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2314564c'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='40' fill='white'%3ED%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<a href="#main">Ir a la prueba</a>
+<main id="main">
+  <header><p class="eyebrow">PRUEBA 16 · IA LOCAL</p><h1>Del dictado a los campos</h1><p>Carga un modelo, desconecta la red y comprueba su respuesta en este móvil.</p></header>
+  <section aria-labelledby="model-title">
+    <h2 id="model-title">1. Cargar el modelo</h2>
+    <label for="model">Modelo</label>
+    <select id="model"></select>
+    <label><input id="gpu" type="checkbox" disabled> Usar la GPU (WebGPU)</label>
+    <p id="compatibility">Comprobando motor local…</p>
+    <button id="load" disabled>Cargar</button>
+    <progress id="progress" value="0" max="100" aria-label="Descarga del modelo"></progress>
+    <p id="status" role="status" aria-live="polite">Iniciando la página…</p>
+    <p id="previous" class="notice" hidden></p>
+    <p>En HTTP por la IP local se usa un solo hilo. Tras cargar, puedes desconectar wifi y datos y pulsar «Rellenar campos» sin recargar la página.</p>
+  </section>
+  <section aria-labelledby="dictation-title">
+    <h2 id="dictation-title">2. Probar el dictado</h2>
+    <label for="dictation">Texto editable</label>
+    <textarea id="dictation" rows="10" spellcheck="false"></textarea>
+    <button id="fill" disabled>Rellenar campos</button>
+    <details><summary>Texto normalizado</summary><pre id="normalized">Pendiente de ejecutar.</pre></details>
+    <h3 id="validity" aria-live="polite">JSON pendiente</h3>
+    <pre id="output" tabindex="0">Aquí aparecerán los campos extraídos.</pre>
+    <p>JSON válido comprueba formato y tipos. Revisa también que los datos coincidan con el dictado.</p>
+  </section>
+  <section aria-labelledby="results-title">
+    <h2 id="results-title">3. Guardar las medidas</h2>
+    <pre id="metrics"></pre>
+    <button id="copy">Copiar resultados</button>
+    <p id="copy-status" role="status"></p>
+    <label for="report">Informe para copiar manualmente si el navegador lo necesita</label>
+    <textarea id="report" rows="9" readonly></textarea>
+  </section>
+  <footer>Todo se procesa en este navegador. El servidor local solo sirve archivos. Si Safari recarga la pestaña, vuelve a abrir esta dirección y copia el intento anterior.</footer>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
