@@ -1,4 +1,4 @@
-const MiB=1024*1024;
+const MiB=1024*1024, PIECE=2*MiB;
 export const CACHE_NAME='dictado-models-v19';
 const describe=(e,shard,offset,strategy)=>`Shard ${shard}, offset ${offset}, estrategia ${strategy}: ${e.name || 'Error'}: ${e.message || e}`;
 
@@ -101,7 +101,24 @@ class ModelBlob extends Blob {
     this.metrics.opfsLectura.push({shard:this.shard,offset,estrategia:this.strategy,hilo:'carga',ok:false,error});
     return Error(error);
   }
-  async arrayBuffer() { try { return await this.source.arrayBuffer(); } catch(e) { throw this.failure(e); } }
+  // Safari 16 (iPhone): 1 MiB reads from an OPFS File pass, but wllama's 32 MiB
+  // reads fail with NotReadableError once the model buffer is reserved. Read in
+  // small pieces into the final buffer and retry a failed piece.
+  async arrayBuffer() {
+    const size=this.source.size, out=new Uint8Array(size);
+    for(let at=0;at<size;at+=PIECE) {
+      const end=Math.min(size,at+PIECE);
+      for(let attempt=1;;attempt++) {
+        try { out.set(new Uint8Array(await this.source.slice(at,end).arrayBuffer()),at); break; }
+        catch(e) {
+          if(attempt>=3) throw this.failure(e,this.offset+at);
+          this.metrics.lecturasReintentadas=(this.metrics.lecturasReintentadas||0)+1;
+          await new Promise(r=>setTimeout(r,100*attempt));
+        }
+      }
+    }
+    return out.buffer;
+  }
   async text() { return new TextDecoder().decode(await this.arrayBuffer()); }
   stream() {
     let offset=0; const blob=this;
