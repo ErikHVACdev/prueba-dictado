@@ -3,13 +3,14 @@ import { normalizeDictation, resolveCity } from './normalize.mjs';
 import { schema, SYSTEM, sample } from './fixture.js';
 import { schemaToGBNF, validate } from './schema-tools.js';
 import { MemoryBlob } from './memory-blob.js';
+import { openModelStore } from './model-store.js';
 
 const $ = id => document.getElementById(id);
 import { prepareIsolation } from './isolation.js';
 let modelDefs = {};
 let initializationStart = null;
 const grammar = schemaToGBNF(schema);
-// No OPFS, Cache API, crypto.subtle, or model-manager downloads on insecure LAN.
+// On insecure LAN retain the RAM path. OPFS is managed outside CacheManager.
 // loadModel(Blob[]) bypasses CacheManager completely; the inert backend also
 // prevents the constructor selecting COS/OPFS or any external storage service.
 const noCache = {
@@ -25,16 +26,19 @@ const metrics = {
   crossOriginIsolated:globalThis.crossOriginIsolated===true, contextoSeguro:globalThis.isSecureContext===true,
   deviceMemoryGiB:navigator.deviceMemory ?? 'No disponible', hardwareConcurrency:navigator.hardwareConcurrency ?? 'No disponible',
   userAgent:navigator.userAgent, cacheModelo:'Desactivada; MemoryBlob[] en bloques de RAM de 4 MiB',
-  contextoTokens:2048, batch:128, ubatch:64, gpu:0, jsonValido:null,
+  contextoTokens:1024, batch:128, ubatch:64, gpu:0, jsonValido:null,
   gpuDisponible:!!navigator.gpu, gpuSolicitada:false, gpuUsada:null, gpuEvidencia:[], gpuCapas:null, gpuBackendConfirmado:false,
   inicializacionSegundos:null, registrosMotor:[], erroresGlobales:[],
+  opfsAPI:null, shardsDesdeOPFS:0, persistencia:null, almacenamiento:null, almacenamientoError:null,
 };
 let result={dictado:'',normalizado:'',respuestaCruda:'',json:null,errores:[]};
 let previous=null;
 try { previous=JSON.parse(localStorage.getItem('dictado15-last')); } catch {}
 if(previous) {
   $('previous').hidden=false;
-  $('previous').textContent=['Descargando','Cargando WASM/modelo','Generando'].includes(previous.medidas?.estado)
+  $('previous').textContent=previous.medidas?.estado==='Cargando WASM/modelo'
+    ? 'El intento anterior se cerró durante la inicialización de WASM/modelo. Puede haber sido por falta de memoria, cierre o recarga; no se puede confirmar la causa. Copia el informe para conservar el diagnóstico.'
+    : ['Descargando','Generando'].includes(previous.medidas?.estado)
     ? 'El intento anterior quedó interrumpido. Puede ser una recarga, cierre o caída; el navegador no permite distinguirlos. Se incluye en el informe.'
     : 'Hay un intento anterior guardado; se incluye en el informe.';
 }
@@ -42,9 +46,29 @@ function save() { try { localStorage.setItem('dictado15-last',JSON.stringify({me
 function report() { return JSON.stringify({medidas:metrics,...result,intentoAnterior:previous},null,2); }
 function render() { $('metrics').textContent=JSON.stringify(metrics,null,2); $('report').value=report(); }
 function status(text) { $('status').textContent=text; render(); }
-function setBusy(value) { busy=value; $('gpu').disabled=value || !navigator.gpu; $('load').disabled=value; $('model').disabled=value; $('dictation').disabled=value; $('fill').disabled=value || !loadedModel; }
+function setBusy(value) { busy=value; $('delete-model').disabled=value || !navigator.storage?.getDirectory; $('gpu').disabled=value || !navigator.gpu; $('load').disabled=value; $('model').disabled=value; $('dictation').disabled=value; $('fill').disabled=value || !loadedModel; }
 function tick(field,start) { clearInterval(timer); let ticks=0; timer=setInterval(()=>{metrics[field]=+((performance.now()-start)/1000).toFixed(2); if(initializationStart!==null) { metrics.inicializacionSegundos=+((performance.now()-initializationStart)/1000).toFixed(1); if(!metrics.error) $('status').textContent=`Inicializando WASM y modelo… ${metrics.inicializacionSegundos} s`; } render(); if(++ticks%4===0) save();},500); }
 function stopTick(field,start) { clearInterval(timer); metrics[field]=+((performance.now()-start)/1000).toFixed(3); }
+async function storageEstimate() {
+  try {
+    const estimate=await navigator.storage?.estimate?.();
+    metrics.almacenamiento=estimate ? {usadoBytes:estimate.usage,cuotaBytes:estimate.quota} : null;
+    $('storage').textContent=estimate ? `Espacio usado por este sitio: ${(estimate.usage/1048576).toFixed(1)} MiB. Cuota: ${(estimate.quota/1048576).toFixed(1)} MiB.` : 'Estimación de espacio no disponible.';
+  } catch(e) { metrics.almacenamientoError=String(e.message||e); $('storage').textContent='No se pudo consultar el espacio usado.'; }
+}
+$('delete-model').addEventListener('click',async()=>{
+  if(busy) return;
+  setBusy(true);
+  try {
+    if(engine) await engine.exit(); engine=null; loadedModel=null;
+    const root=await navigator.storage.getDirectory();
+    try { await root.removeEntry('dictado-models',{recursive:true}); }
+    catch(e) { if(e.name!=='NotFoundError') throw e; }
+    metrics.cacheModelo='OPFS vacío'; metrics.shardsDesdeOPFS=0; metrics.estado='Sin cargar';
+    status('Modelo guardado borrado.');
+  } catch(e) { metrics.error=String(e.message||e); status('No se pudo borrar: '+metrics.error); }
+  finally { await storageEstimate(); setBusy(false); save(); render(); }
+});
 async function download(url,progress,checkGGUF=true,expectedSize) {
   const response=await fetch(url,{cache:'no-store'});
   if(!response.ok) throw Error(`${url}: HTTP ${response.status}`);
@@ -85,7 +109,7 @@ $('load').addEventListener('click',async()=>{
   result={dictado:'',normalizado:'',respuestaCruda:'',json:null,errores:[]};
   $('output').textContent='Pendiente de ejecutar.'; $('normalized').textContent='Pendiente de ejecutar.'; $('validity').textContent='JSON pendiente'; $('progress').value=0;
   save(); status('Preparando la carga…'); tick('cargaSegundos',start);
-  let blobs=[];
+  let blobs=[], store=null;
   try {
     if(engine) await engine.exit();
     engine=null;
@@ -95,8 +119,28 @@ $('load').addEventListener('click',async()=>{
     metrics.gpu=metrics.gpuSolicitada?99999:0;
     engine=new Wllama({default:'./node_modules/@wllama/wllama/esm/wasm/wllama.wasm'},{cacheManager:new CacheManager([noCache]),parallelDownloads:1,logger});
     engine.setCompat({wasm:'./node_modules/@wllama/wllama-compat/wasm/wllama.wasm'});
+    metrics.shardsDesdeOPFS=0; metrics.opfsAPI=null; metrics.almacenamientoError=null;
+    try { store=await openModelStore(); }
+    catch(e) { metrics.almacenamientoError=String(e.message||e); }
+    metrics.cacheModelo=store?'OPFS File[]':'MemoryBlob[] (OPFS no disponible)';
+    if(store) {
+      metrics.opfsAPI=store.api;
+      try { metrics.persistencia=navigator.storage.persist ? await navigator.storage.persist() : 'No disponible'; }
+      catch(e) { metrics.persistencia=String(e.message||e); }
+    }
     for(let i=1;i<=def.parts;i++) {
       const files=def.transport?.[i-1] || [`${def.prefix}-${String(i).padStart(5,'0')}-of-${String(def.parts).padStart(5,'0')}.gguf`];
+      if(store) {
+        const stored=await store.shard({
+          name:`${def.prefix}-${String(i).padStart(5,'0')}-of-${String(def.parts).padStart(5,'0')}.gguf`,
+          urls:files.map(file=>new URL(`./models/${file}`,location.href).href),sizes:def.sizes?.[i-1],
+        },({segment,bytes,total})=>{
+          $('progress').value=((i-1)+(segment+bytes/total)/files.length)/def.parts*100;
+          status(`Guardando shard ${i}/${def.parts} en OPFS: descarga ${segment+1}/${files.length}, ${(bytes/1048576).toFixed(1)} MiB`);
+        });
+        blobs.push(stored.file); if(stored.cached) metrics.shardsDesdeOPFS++;
+        continue;
+      }
       const blocks=[];
       for (const [segment,file] of files.entries()) {
         const blob=await download(`./models/${file}`,(bytes,total)=>{
@@ -110,9 +154,10 @@ $('load').addEventListener('click',async()=>{
       if(await shard.slice(0,4).text()!=='GGUF') throw Error('El archivo recibido no es GGUF');
       blobs.push(shard);
     }
+    await storageEstimate();
     metrics.estado='Cargando WASM/modelo'; initializationStart=performance.now(); save();
     $('progress').removeAttribute('value'); status('Descarga terminada. Inicializando WASM y modelo…');
-    await engine.loadModel(blobs,{n_ctx:2048,n_batch:128,n_ubatch:64,n_threads:hilos,n_gpu_layers:metrics.gpu,rpc_workers:0,n_parallel:1,warmup:false,jinja:true,reasoning:false,default_template_kwargs:{enable_thinking:false}});
+    await engine.loadModel(blobs,{n_ctx:1024,n_batch:128,n_ubatch:64,n_threads:hilos,n_gpu_layers:metrics.gpu,rpc_workers:0,n_parallel:1,warmup:false,jinja:true,reasoning:false,default_template_kwargs:{enable_thinking:false}});
     metrics.inicializacionSegundos=+((performance.now()-initializationStart)/1000).toFixed(3); initializationStart=null;
     // v4 has no public GPU-in-use accessor; native offload logs provide evidence.
     metrics.gpuUsada=metrics.gpuSolicitada ? metrics.gpuBackendConfirmado : false;
@@ -128,7 +173,7 @@ $('load').addEventListener('click',async()=>{
     blobs.length=0; metrics.estado='Error de carga'; metrics.error=String(e?.message || e); stopTick('cargaSegundos',start);
     $('progress').value=0; status(`No se pudo cargar: ${metrics.error}. Copia el informe antes de recargar la página para liberar memoria.`);
     if(engine) { try { await engine.exit(); } catch {} engine=null; }
-  } finally { initializationStart=null; clearInterval(timer); save(); setBusy(false); render(); }
+  } finally { store?.close(); initializationStart=null; clearInterval(timer); save(); setBusy(false); render(); }
 });
 $('model').addEventListener('change',()=>{
   $('fill').disabled=busy || !loadedModel || loadedModel!==$('model').value;
@@ -205,6 +250,8 @@ const logger=Object.fromEntries(['debug','log','warn','error'].map(level=>[level
 }]));
 $('dictation').value=sample.text;
 $('gpu').disabled=!navigator.gpu;
+$('delete-model').disabled=!navigator.storage?.getDirectory;
+await storageEstimate();
 $('compatibility').textContent='wllama '+metrics.wllama+' · llama.cpp '+metrics.llamaCpp+' · arquitectura qwen35 soportada. WASM de Safari instalado localmente.';
 try {
   await prepareIsolation();
